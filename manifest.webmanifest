@@ -1,7 +1,7 @@
 {
-  "name": "Quart – mes heures",
-  "short_name": "Quart",
-  "description": "Planning et compteur d’heures privé : tout reste sur ton téléphone.",
+  "name": "Horaires",
+  "short_name": "Horaires",
+  "description": "Planning, heures et paie d’intérim : tout reste sur ton téléphone.",
   "lang": "fr",
   "id": "./",
   "start_url": "./",
