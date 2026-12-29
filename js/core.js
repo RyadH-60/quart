@@ -1,5 +1,5 @@
 // Tous les calculs d'heures. Aucun accès à l'écran ici, pour pouvoir les tester seuls.
-// Un créneau : { id, d: 'AAAA-MM-JJ' (jour de début), s: début, e: fin (minutes depuis minuit), p: pause, n: note }
+// Un créneau : { id, d: 'AAAA-MM-JJ' (jour de début), s: début, e: fin (minutes depuis minuit), p: pause, n: note, m: mission }
 // Si la fin est avant le début, elle tombe le lendemain.
 export const DAY = 1440;
 export const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
@@ -94,13 +94,14 @@ export function month(slots, m, now) {
     for (const p of ps) {
       if (p.d.slice(0, 7) !== m || !p.min) continue;
       add(t, p.min, ok); add(t.perDay[p.d] ??= zero(), p.min, ok); add(t.perWeek[monday(p.d)] ??= zero(), p.min, ok);
-      if (ok) { days.add(p.d); weeks.add(monday(p.d)); t.night += ps.length > 1 ? nightPart(x, p, ps) : night(x); }
+      if (ok) { days.add(p.d); weeks.add(monday(p.d)); t.night += nightOf(x, p, ps); }
     }
   }
   t.days = days.size; t.weeks = weeks.size; t.avg = weeks.size ? Math.round(t.done / weeks.size) : 0;
   return t;
 }
-function nightPart(x, p, ps) { // part de nuit d'un créneau coupé à minuit
+export function nightOf(x, p, ps) { // part de nuit d'un créneau, même coupé à minuit
+  if (ps.length < 2) return night(x);
   const total = night(x), wall = Math.max(0, DAY - Math.max(x.s, 1260)) + Math.max(0, Math.min(DAY, 360) - x.s);
   const first = Math.min(ps[0].min, total, Math.round(wall * net(x) / (gross(x) || 1)));
   return p === ps[0] ? first : total - first;
@@ -109,7 +110,7 @@ export const monthsWith = slots => [...new Set(slots.flatMap(x => pieces(x).filt
 export const weeksOf = m => { const last = `${m}-${two(daysIn(m))}`, l = []; for (let d = monday(m + '-01'); d <= last; d = addDays(d, 7)) l.push(d); return l; };
 
 // --- Copies
-export const copyTo = (x, d) => ({ id: uid(), d, s: x.s, e: x.e, p: x.p || 0, n: x.n || '' });
+export const copyTo = (x, d) => ({ id: uid(), d, s: x.s, e: x.e, p: x.p || 0, n: x.n || '', m: x.m || '' });
 export function copyWeek(slots, mon) { // semaine précédente -> cette semaine, sans jamais créer de chevauchement
   const prev = addDays(mon, -7), added = []; let skipped = 0;
   for (const x of slots.filter(x => x.d >= prev && x.d < mon).sort(byTime)) {
@@ -120,42 +121,52 @@ export function copyWeek(slots, mon) { // semaine précédente -> cette semaine,
 }
 
 // --- Sauvegarde et export
-export const blank = () => ({ v: 1, slots: [], types: [], cfg: { week: null, rate: null, saved: null }, clock: null });
+export const blank = () => ({ v: 2, slots: [], types: starter(), missions: [], paid: {}, sent: {}, cfg: { week: null, saved: null, name: '', seeded: true, tip: true }, clock: null });
+// Horaires d'équipe courants, à modifier ou supprimer librement
+export const starter = () => [['Journée', 480, 960, 60], ['Matin', 300, 780, 30], ['Après-midi', 780, 1260, 30], ['Nuit', 1260, 300, 30]].map(([name, s, e, p]) => ({ id: uid(), name, s, e, p }));
 const isInt = (n, a, b) => Number.isInteger(n) && n >= a && n <= b;
 const okDate = d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && iso(at(d)) === d;
 const okTimes = x => x && isInt(x.s, 0, 1439) && isInt(x.e, 0, 1439) && x.s !== x.e && isInt(x.p ?? 0, 0, 1439);
 const text = (s, n) => typeof s === 'string' ? s.slice(0, n) : '';
-export function clean(o) { // ne garde que ce qui est valide ; renvoie null si ce n'est pas une sauvegarde Quart
+export function clean(o) { // ne garde que ce qui est valide ; renvoie null si ce n'est pas une sauvegarde
   if (!o || typeof o !== 'object' || !Array.isArray(o.slots)) return null;
   const s = blank(), seen = new Set(), id = x => { let i = text(x.id, 40) || uid(); if (seen.has(i)) i = uid(); seen.add(i); return i; };
-  s.slots = o.slots.filter(x => okTimes(x) && okDate(x.d) && !problem(x)).map(x => ({ id: id(x), d: x.d, s: x.s, e: x.e, p: x.p || 0, n: text(x.n, 120) }));
+  s.slots = o.slots.filter(x => okTimes(x) && okDate(x.d) && !problem(x)).map(x => ({ id: id(x), d: x.d, s: x.s, e: x.e, p: x.p || 0, n: text(x.n, 120), m: text(x.m, 40) }));
   s.types = (Array.isArray(o.types) ? o.types : []).filter(okTimes).slice(0, 30).map(x => ({ id: id(x), name: text(x.name, 24) || 'Horaire', s: x.s, e: x.e, p: x.p || 0 }));
   const c = o.cfg || {};
   s.cfg.week = isInt(c.week, 1, 6000) ? c.week : null;
-  s.cfg.rate = Number.isFinite(c.rate) && c.rate > 0 && c.rate < 1000 ? c.rate : null;
+  if (!c.seeded && !s.types.length) s.types = starter(); // première ouverture de cette version
+  const nb = (n, max) => Number.isFinite(n) && n > 0 && n <= max ? n : 0, day = d => okDate(d) ? d : '';
+  s.missions = (Array.isArray(o.missions) ? o.missions : []).filter(m => m && typeof m === 'object').slice(0, 200).map(m => ({ id: id(m), name: text(m.name, 40) || 'Mission', agency: text(m.agency, 40), rate: nb(m.rate, 500), start: day(m.start), end: day(m.end), nightP: nb(m.nightP, 200), sunP: nb(m.sunP, 200), meal: nb(m.meal, 200), trip: nb(m.trip, 200), prime: m.prime !== false }));
+  if (nb(c.rate, 500) && !s.missions.length) { // ancien réglage « taux horaire » -> une première mission
+    s.missions = [{ id: 'mission-1', name: 'Ma mission', agency: '', rate: c.rate, start: '', end: '', nightP: 0, sunP: 0, meal: 0, trip: 0, prime: true }]; s.slots.forEach(x => { x.m ||= 'mission-1'; });
+  }
+  const ids = new Set(s.missions.map(m => m.id)); s.slots.forEach(x => { if (!ids.has(x.m)) x.m = ''; });
+  const map = (v, key, ok) => Object.fromEntries(Object.entries(v && typeof v === 'object' ? v : {}).filter(([k, n]) => key.test(k) && ok(n)));
+  s.paid = map(o.paid, /^\d{4}-\d{2}$/, n => isInt(n, 0, 60000)); s.sent = map(o.sent, /^\d{4}-\d{2}-\d{2}$/, Number.isFinite);
+  s.cfg.name = text(c.name, 60); s.cfg.tip = c.tip !== false;
   s.cfg.saved = Number.isFinite(c.saved) ? c.saved : null;
   s.clock = Number.isFinite(o.clock) && o.clock > 0 ? o.clock : null;
   return s;
 }
-export const backup = S => JSON.stringify({ app: 'quart', date: new Date().toISOString(), ...S, clock: null }, null, 1);
+export const backup = S => JSON.stringify({ app: 'horaires', date: new Date().toISOString(), ...S, clock: null }, null, 1);
 export function restore(txt) {
   let o; try { o = JSON.parse(txt); } catch { return null; }
-  return o?.app === 'quart' ? clean(o) : null;
+  return o?.app === 'horaires' || o?.app === 'quart' ? clean(o) : null;
 }
-export function csv(slots, m, now) {
+export function csv(slots, m, now, name = () => '') {
   const cell = v => { v = String(v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return /[;"\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
   const hm = n => `${Math.floor(n / 60)}:${two(n % 60)}`, dec = n => (n / 60).toFixed(2).replace('.', ',');
-  const rows = [['Date', 'Jour', 'Début', 'Fin', 'Pause (min)', 'Durée du mois', 'Heures décimales', 'État', 'Note']]; let total = 0;
+  const rows = [['Date', 'Jour', 'Début', 'Fin', 'Pause (min)', 'Durée du mois', 'Heures décimales', 'État', 'Mission', 'Note']]; let total = 0;
   for (const x of [...slots].sort(byTime)) {
     const ps = pieces(x);
     ps.forEach((p, i) => {
       if (p.d.slice(0, 7) !== m || !p.min) return;
       const cut = ps.length > 1, note = [x.n, cut && (i ? 'suite de la nuit du mois précédent' : 'nuit coupée à minuit')].filter(Boolean).join(' – ');
       const pause = cut ? '' : x.p || 0; total += p.min;
-      rows.push([p.d.split('-').reverse().join('/'), DAYS[weekday(p.d)], cut && i ? '00:00' : hhmm(x.s), cut && !i ? '00:00' : hhmm(x.e), pause, hm(p.min), dec(p.min), isDone(x, now) ? 'fait' : 'prévu', note]);
+      rows.push([p.d.split('-').reverse().join('/'), DAYS[weekday(p.d)], cut && i ? '00:00' : hhmm(x.s), cut && !i ? '00:00' : hhmm(x.e), pause, hm(p.min), dec(p.min), isDone(x, now) ? 'fait' : 'prévu', name(x.m), note]);
     });
   }
-  rows.push(['Total', '', '', '', '', hm(total), dec(total), '', '']);
+  rows.push(['Total', '', '', '', '', hm(total), dec(total), '', '', '']);
   return '\ufeff' + rows.map(r => r.map(cell).join(';')).join('\r\n') + '\r\n';
 }
-export const pay = (min, rate) => (min / 60 * rate).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });

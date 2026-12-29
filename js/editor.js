@@ -2,11 +2,13 @@
 import * as C from './core.js';
 import { h, icon, sheet, field } from './ui.js';
 import { bands } from './band.js';
+import { guess, isOn } from './pay.js';
+import { typeManager } from './types.js';
 const SPAN = 2160, STEP = 15;
 
-export function editor(app, { slot, day, type }) {
-  const { S } = app, isType = !!type, isNew = isType ? !type.id : !slot;
-  const v = isType ? { s: 540, e: 1020, p: 60, name: '', ...type } : slot ? { ...slot } : { d: day, n: '', ...suggest(S.slots, day) };
+export function editor(app, { slot, day, type, first }) {
+  const isType = !!type, isNew = isType ? !type.id : !slot;
+  const v = isType ? { s: 540, e: 1020, p: 60, name: '', ...type } : slot ? { ...slot } : { d: day, n: '', m: guess(app.S, day), ...suggest(app.S.slots, day), ...first };
   const picked = new Set(isType ? [] : [v.d]); let mon = isType ? null : C.monday(v.d);
 
   // --- Heures
@@ -47,9 +49,14 @@ export function editor(app, { slot, day, type }) {
 
   // --- Horaires types
   // Boutons créés une seule fois : les recréer pendant un appui ferait perdre cet appui.
-  const typeBtns = S.types.map(t => h('button', { type: 'button', class: 'chip type', onclick: () => { v.s = t.s; v.e = t.e; v.p = t.p; paint(); } }, h('b', {}, t.name), h('span', {}, `${C.clock(t.s)}–${C.clock(t.e)}`)));
-  const types = h('div', { class: 'chips scroll' }, typeBtns);
-  const paintTypes = () => typeBtns.forEach((b, i) => { const t = S.types[i]; b.setAttribute('aria-pressed', String(t.s === v.s && t.e === v.e && t.p === v.p)); });
+  let typeBtns = [], sig = '';
+  const makeTypes = () => { const j = JSON.stringify(app.S.types); if (j === sig) return; sig = j; typeBtns = app.S.types.map(t => h('button', { type: 'button', class: 'chip type', onclick: () => { v.s = t.s; v.e = t.e; v.p = t.p; paint(); } }, h('b', {}, t.name), h('span', {}, `${C.clock(t.s)}–${C.clock(t.e)}`))); types.replaceChildren(...typeBtns, h('button', { type: 'button', class: 'chip type manage', onclick: () => typeManager(app) }, icon('pen'), app.S.types.length ? 'Gérer' : 'Préenregistrer un horaire')); };
+  const types = h('div', { class: 'chips scroll' });
+  const paintTypes = () => typeBtns.forEach((b, i) => { const t = app.S.types[i]; b.setAttribute('aria-pressed', String(t.s === v.s && t.e === v.e && t.p === v.p)); });
+
+  // --- Mission
+  const near = app.S.missions.filter(m => m.id === v.m || isOn(m, v.d || C.today())), list = near.length ? near : app.S.missions;
+  const misBtns = list.map(m => h('button', { type: 'button', class: 'chip', onclick: () => { v.m = v.m === m.id ? '' : m.id; paint(); } }, m.name));
 
   // --- Jours : le même créneau sur plusieurs jours d'un coup
   const daysBox = h('div', { class: 'days7' }), daysTitle = h('span', {});
@@ -74,12 +81,13 @@ export function editor(app, { slot, day, type }) {
     fill.replaceChildren(...bands(v.s, e).map(b => h('i', { class: b.night ? 'nuit' : 'jour', vars: { left: pc(b.a), width: pc(b.b - b.a) } })));
     kS.style.left = pc(v.s); kE.style.left = pc(e);
     kS.setAttribute('aria-valuenow', v.s); kS.setAttribute('aria-valuetext', C.clock(v.s)); kE.setAttribute('aria-valuenow', e); kE.setAttribute('aria-valuetext', C.clock(v.e));
-    paintTypes();
+    paintTypes(); misBtns.forEach((b, i) => b.setAttribute('aria-pressed', String(list[i].id === v.m)));
     const bad = C.problem(cur()), days = [...picked].sort();
     let msg = bad, warn = false;
     if (!bad && !isType) {
-      const hit = days.flatMap(d => C.clash(cur(d), S.slots).map(o => ({ d, o })))[0], dst = days.find(d => C.shiftDst(cur(d)));
+      const hit = days.flatMap(d => C.clash(cur(d), app.S.slots).map(o => ({ d, o })))[0], dst = days.find(d => C.shiftDst(cur(d))), mis = app.S.missions.find(m => m.id === v.m), out = mis && days.find(d => !isOn(mis, d));
       if (hit) { warn = true; msg = `Chevauche ${C.clock(hit.o.s)}–${C.clock(hit.o.e)} du ${C.longDay(hit.o.d)}. Ces heures seraient comptées deux fois.`; }
+      else if (out) msg = `${C.longDay(out).replace(/^./, c => c.toUpperCase())} est hors des dates de la mission ${mis.name}.`;
       else if (dst) msg = `Changement d’heure cette nuit-là : ${C.shiftDst(cur(dst)) < 0 ? '1 h de moins' : '1 h de plus'}, c’est compté.`;
     }
     alert.hidden = !msg; alert.className = 'alert' + (bad || warn ? ' hot' : ''); alert.replaceChildren(...(msg ? [bad || warn ? icon('warn') : '', h('span', {}, msg)] : []));
@@ -104,22 +112,24 @@ export function editor(app, { slot, day, type }) {
   }
 
   const form = h('form', { class: 'form', novalidate: true, onsubmit: submit },
-    isType ? field('Nom', name) : S.types.length > 0 && types,
+    isType ? field('Nom', name) : types,
     h('div', { class: 'times' }, h('label', {}, h('span', { class: 'lab' }, 'Début'), inS), h('span', { class: 'arrow', 'aria-hidden': 'true' }, icon('right')), h('label', {}, h('span', { class: 'lab' }, 'Fin ', plus), inE)),
     h('div', {}, rail, h('div', { class: 'r-scale', 'aria-hidden': 'true' }, ['0', '6', '12', '18', '24', '6', '12 h'].map((t, i) => h('span', { vars: { left: i / 6 * 100 + '%' } }, t)))),
     h('div', {}, h('p', { class: 'lab' }, 'Pause (minutes)'), h('div', { class: 'pauses' }, pauses, h('span', { class: 'other' }, pIn))),
     !isType && h('div', {}, h('div', { class: 'lab-row' }, h('p', { class: 'lab' }, isNew ? 'Jours' : 'Copier aussi sur'), h('div', { class: 'weekpick' },
       h('button', { type: 'button', class: 'round sm', 'aria-label': 'Jours de la semaine d’avant', onclick: () => go(-1) }, icon('left')), daysTitle,
       h('button', { type: 'button', class: 'round sm', 'aria-label': 'Jours de la semaine d’après', onclick: () => go(1) }, icon('right')))), daysBox),
+    !isType && misBtns.length > 0 && h('div', {}, h('p', { class: 'lab' }, 'Mission'), h('div', { class: 'chips' }, misBtns)),
     !isType && field('Note', note),
     h('div', { class: 'links' },
-      !isType && h('button', { type: 'button', class: 'link', onclick: () => { box.close(); editor(app, { type: { s: v.s, e: v.e, p: v.p } }); } }, icon('save'), 'Garder comme horaire type'),
-      !isNew && h('button', { type: 'button', class: 'link bad', onclick: () => { box.close(); app.change(S => { if (isType) S.types = S.types.filter(x => x.id !== v.id); else S.slots = S.slots.filter(x => x.id !== slot.id); }, isType ? 'Horaire type supprimé' : 'Créneau supprimé'); } }, icon('trash'), 'Supprimer')),
+      !isType && h('button', { type: 'button', class: 'link', onclick: () => editor(app, { type: { s: v.s, e: v.e, p: v.p } }) }, icon('save'), 'Préenregistrer cet horaire'),
+      !isNew && h('button', { type: 'button', class: 'link bad', onclick: () => { box.close(); app.change(S => { if (isType) S.types = S.types.filter(x => x.id !== v.id); else S.slots = S.slots.filter(x => x.id !== slot.id); }, isType ? 'Horaire supprimé' : 'Créneau supprimé'); } }, icon('trash'), 'Supprimer')),
     h('div', { class: 'foot' }, alert, ok));
-  if (!isType) paintDays();
+  if (!isType) { paintDays(); makeTypes(); }
   paint();
-  const title = isType ? (isNew ? 'Nouvel horaire type' : 'Horaire type') : C.longDay(v.d).replace(/^./, c => c.toUpperCase());
-  const box = sheet(title, form, { kind: 'edit' });
+  const title = isType ? (isNew ? 'Nouvel horaire' : 'Modifier l’horaire') : C.longDay(v.d).replace(/^./, c => c.toUpperCase());
+  const off = isType ? null : app.watch(() => { makeTypes(); paint(true); });
+  const box = sheet(title, form, { kind: 'edit', onclose: off });
   if (!isType) (box.el.querySelector('.type') || ok).focus({ preventScroll: true });
 }
 
